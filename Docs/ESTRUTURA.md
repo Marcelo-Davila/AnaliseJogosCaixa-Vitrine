@@ -3,7 +3,7 @@
 Árvore de pastas e arquivos gerada a partir do repositório de código (privado).
 Mostra a organização do projeto sem expor o conteúdo dos arquivos.
 
-Gerado em 17/11/2026 12:35 por `scripts/gerar-estrutura.ps1`.
+Gerado em 25/11/2026 23:51 por `scripts/gerar-estrutura.ps1`.
 
 ```
 AnaliseJogosCaixa/
@@ -53,6 +53,8 @@ AnaliseJogosCaixa/
 │       │   │   ├── RespostaDoacao.cs
 │       │   │   ├── RespostaFrequencia.cs
 │       │   │   ├── RespostaPadroes.cs
+│       │   │   ├── RespostaProximoResultadoMega.cs
+│       │   │   ├── RespostaResultadoMega.cs
 │       │   │   ├── RespostaSimulacao.cs
 │       │   │   ├── RespostaValidacao.cs
 │       │   │   ├── ResultadoEstrategia.cs
@@ -62,16 +64,26 @@ AnaliseJogosCaixa/
 │       │   ├── ApostaValidacao.cs
 │       │   ├── Concurso.cs
 │       │   ├── ConcursoDezena.cs
+│       │   ├── ConcursoEspelho.cs
 │       │   ├── GrupoDesdobramento.cs
 │       │   ├── GrupoDesdobramentoDezena.cs
 │       │   ├── GrupoDesdobramentoValidacao.cs
 │       │   ├── IValidacaoDezenas.cs
-│       │   └── Loteria.cs
+│       │   ├── Loteria.cs
+│       │   └── ResultadoAtualizacao.cs
 │       ├── Properties/
 │       │   └── launchSettings.json
 │       ├── Services/
+│       │   ├── AgendaAtualizacao.cs
 │       │   ├── ConferenciaDezenas.cs
+│       │   ├── ConfiguracaoAtualizacaoAutomatica.cs
+│       │   ├── EstadoAtualizacaoAutomatica.cs
+│       │   ├── FonteGitHubMegaSena.cs
+│       │   ├── FonteResultadoMega.cs
+│       │   ├── IFonteResultadosMegaSena.cs
+│       │   ├── ImportadorConcursosEspelho.cs
 │       │   ├── ServicoAposta.cs
+│       │   ├── ServicoAtualizacaoAutomatica.cs
 │       │   ├── ServicoDoacao.cs
 │       │   ├── ServicoEstatistica.cs
 │       │   ├── ServicoGrupo.cs

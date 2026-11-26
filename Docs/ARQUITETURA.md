@@ -22,7 +22,8 @@ flowchart LR
     G -->|/api| B[Backend<br/>ASP.NET Core .NET 9]
     G -->|/realms, /resources| K[Keycloak]
     B -->|EF Core / Pomelo| D[(MySQL 8)]
-    B -->|HTTP| C[API oficial da Caixa]
+    B -->|HTTPS| E[Espelhos públicos<br/>GitHub / Resultado Mega]
+    L[Importação manual<br/>ambiente local] -.->|HTTP| C[API oficial da Caixa]
     K --> KP[(Postgres do Keycloak)]
 ```
 
@@ -30,9 +31,15 @@ flowchart LR
 |------------|-------------------------------------------------------------------------|
 | Frontend   | SPA React que consome a API e conduz o login OIDC                        |
 | nginx      | TLS, arquivos estáticos do frontend e proxy de `/api`, `/realms`, `/resources` |
-| Backend    | API REST: importação, estatísticas, apostas, desdobramentos e doação      |
+| Backend    | API REST: importação, estatísticas, apostas, desdobramentos, doação e atualização automática |
 | MySQL      | Loterias, concursos, dezenas, apostas, grupos e validações                |
 | Keycloak   | Identidade, cadastro, login e emissão dos tokens                         |
+| Espelhos públicos | Fontes dos resultados consultadas pela EC2 (GitHub e Resultado Mega) |
+| Ambiente local | Importação manual da API da Caixa e de planilhas |
+
+> A API oficial da Caixa bloqueia IPs de datacenter (a EC2 recebe 403). Por isso
+> a importação manual continua local e a produção usa dois espelhos públicos
+> independentes, com validação cruzada das dezenas.
 
 ## Camadas
 
@@ -48,9 +55,9 @@ flowchart TB
 ```
 
 - **Controllers** — expõem os endpoints REST e a autorização (`[Authorize]` nas
-  rotas de aposta). Não contêm regra de negócio.
+  rotas de aposta e de grupo). Não contêm regra de negócio.
 - **Services** — concentram os casos de uso: importação, estatística, aposta,
-  grupo de desdobramento e doação.
+  grupo de desdobramento, doação e atualização automática.
 - **Data** — `DbContext` (EF Core + Pomelo) e migrations versionadas.
 - **Model** — entidades de loteria, concurso, aposta e grupo de desdobramento,
   além de DTOs de entrada/saída que mantêm a API desacoplada das entidades.
@@ -104,6 +111,11 @@ em um lugar previsível, sem cerimônia que não traga benefício.
 | **Projeção / Data Mapper** | consultas com `Select(...)` direto para o DTO | Lê do banco apenas o necessário, sem carregar entidades |
 | **Guard clause** | `ServicoAposta.ValidarDezenas` lança `ArgumentException`, traduzida em HTTP 400 pelo controller | Valida na entrada e devolve erro claro |
 | **Migrations** | `Data/Migrations` | Versiona o esquema do banco junto com o código |
+| **BackgroundService (Hosted Service)** | `ServicoAtualizacaoAutomatica` roda dentro da própria API | Executa a verificação periódica sem processo externo nem cron no servidor |
+| **Strategy + Adapter** | `IFonteResultadosMegaSena` com `FonteGitHubMegaSena` e `FonteResultadoMega` | Duas origens independentes, normalizadas para o mesmo modelo; o importador cruza as respostas |
+| **Scheduler / Agenda** | `AgendaAtualizacao` calcula a próxima execução | Consulta só no dia do sorteio, dentro da janela e no fuso configurado |
+| **Reconciliação idempotente** | `ImportadorConcursosEspelho` lê o que já existe e grava só o que falta | Recupera atrasos e tolera execuções repetidas, sempre em transação |
+| **Cache de validação** | `ApostaValidacoes` e `GrupoDesdobramentoValidacoes` | Evita recalcular o retrospecto a cada listagem; recalcula quando o histórico avança |
 
 ### Frontend (React + TypeScript)
 
@@ -121,11 +133,12 @@ em um lugar previsível, sem cerimônia que não traga benefício.
 ### Princípios
 
 - **Responsabilidade única:** cada serviço cuida de um assunto — importar da
-  Caixa, importar planilha, calcular estatística, gerir apostas e grupos, e
-  montar a doação.
-- **Injeção de dependência sim, interfaces ainda não:** os serviços são
-  injetados como classes concretas; extrair interfaces é a evolução natural
-  para testes e substituições.
+  Caixa, importar planilha, calcular estatística, gerir apostas e grupos,
+  atualizar resultados e montar a doação.
+- **Injeção de dependência e interfaces onde há mais de uma implementação:**
+  os serviços são injetados como classes concretas; a exceção é
+  `IFonteResultadosMegaSena`, que permite combinar ou trocar as fontes de
+  resultados.
 - **Idioma do domínio:** entidades, DTOs, métodos e mensagens em pt-BR.
 
 ## Decisões de arquitetura
@@ -144,6 +157,11 @@ em um lugar previsível, sem cerimônia que não traga benefício.
 | 10 | **TLS e proxy no nginx** | Backend, banco e Keycloak ficam em rede interna; só o nginx é exposto. |
 | 11 | **Dimensão de loteria** | Evita assumir que números de concursos são globais; a chave do concurso inclui a modalidade. |
 | 12 | **Grupo de desdobramento separado da aposta** | Um grupo pode originar várias apostas e mantém seus próprios dados e validação. |
+| 13 | **Espelhos públicos na produção** | A Caixa bloqueia IPs de datacenter; dois espelhos independentes, com cruzamento das dezenas, mantêm a atualização sem depender da máquina local. |
+| 14 | **Verificação só em dias de sorteio** | O calendário da Caixa muda; a data do próximo concurso vem da fonte e a janela evita consultas em dias sem sorteio. |
+| 15 | **Importação manual local como reserva** | Mantém a API oficial disponível para o histórico completo e para recuperar eventuais atrasos. |
+| 16 | **Chaves compostas nas tabelas de dezenas** | Impedem dezena repetida e vínculo com grupo de outro usuário/loteria por construção. |
+| 17 | **Validação persistida por aposta/grupo** | Evita varrer o histórico a cada listagem; recalcula só quando o histórico avança. |
 
 ## Fluxos
 
@@ -169,6 +187,36 @@ sequenceDiagram
     A-->>F: concursos importados
     F-->>U: lista atualizada
 ```
+
+> Esse fluxo é **manual e local**; em produção as rotas de importação respondem
+> 403. A atualização de produção é feita pelo fluxo automático abaixo.
+
+### Atualização automática de concursos
+
+```mermaid
+sequenceDiagram
+    participant S as ServicoAtualizacaoAutomatica
+    participant A as AgendaAtualizacao
+    participant I as ImportadorConcursosEspelho
+    participant G as Fonte GitHub
+    participant R as Fonte Resultado Mega
+    participant D as MySQL
+
+    S->>A: próxima execução (data do sorteio + janela)
+    A-->>S: horário
+    S->>I: atualizar
+    I->>G: último concurso + próximo concurso
+    I->>R: último concurso + próximo concurso
+    G-->>I: dezenas e ordem do sorteio
+    R-->>I: dezenas
+    I->>I: cruza as dezenas e valida
+    I->>D: grava só o que falta (transação)
+    D-->>I: ok
+```
+
+A verificação inicial descobre a data do próximo sorteio e recupera eventuais
+concursos perdidos. Fora da janela do sorteio não há consultas externas, exceto
+essa verificação inicial e uma tentativa de recuperação se o resultado atrasar.
 
 ### Simulação e conferência de apostas
 
@@ -225,6 +273,7 @@ flowchart LR
     N[Navegador :5173] --> V[Vite dev server]
     V -->|proxy/Bearer| B[Backend :5057]
     B --> D[(MySQL local)]
+    B -->|importação manual| C[API da Caixa]
     N -.->|OIDC| K[Keycloak local :8080]
 ```
 
@@ -237,12 +286,16 @@ flowchart LR
     G -->|/api| B[Backend ASP.NET<br/>rede interna]
     G -->|/realms, /resources| K[Keycloak<br/>rede interna]
     B --> D[(MySQL)]
+    B -->|HTTPS| E[Espelhos públicos<br/>GitHub / Resultado Mega]
     K --> KP[(Postgres)]
 ```
 
 - Um único domínio com HTTPS serve frontend, API e Keycloak (o último apenas por
   rotas de proxy).
 - Banco e Keycloak não têm porta exposta publicamente.
+- A atualização automática roda dentro do backend, **só nos dias de sorteio**;
+  a verificação inicial recupera concursos perdidos.
+- A importação manual da Caixa fica restrita ao ambiente local.
 - O endereço público da instância é mantido por DDNS com um timer do `systemd`.
 
 ## Configuração
@@ -257,6 +310,10 @@ de ambiente. Somente os nomes são documentados:
 | `ANALISE_JOGOS_CAIXA_AUTENTICACAO_REALM` | Realm OIDC |
 | `ANALISE_JOGOS_CAIXA_AUTENTICACAO_CLIENTE_ID` | Audience/cliente do token |
 | `ANALISE_JOGOS_CAIXA_CHAVE_PIX` | Chave Pix usada para montar o BR Code |
+| `ANALISE_JOGOS_CAIXA_ATUALIZACAO_AUTOMATICA` | Liga/desliga a atualização automática |
+| `ANALISE_JOGOS_CAIXA_ATUALIZACAO_INTERVALO_MINUTOS` | Intervalo entre tentativas dentro da janela |
+| `ANALISE_JOGOS_CAIXA_ATUALIZACAO_HORARIOS` / `..._JANELA_HORAS` / `..._FUSO_HORARIO` | Agenda das verificações |
+| `ANALISE_JOGOS_CAIXA_ATUALIZACAO_FONTE_GITHUB` / `..._FONTE_RESULTADOMEGA` | URLs das fontes (opcionais) |
 | `VITE_AUTENTICACAO_URL` / `VITE_AUTENTICACAO_REALM` / `VITE_AUTENTICACAO_CLIENTE_ID` | Configuração OIDC do frontend |
 
 ## Segurança
@@ -266,6 +323,8 @@ de ambiente. Somente os nomes são documentados:
 - O token OIDC é mantido apenas em memória no frontend e validado no backend;
   apostas e grupos pertencem ao usuário autenticado.
 - A doação Pix é montada no servidor; a chave não é embutida no bundle.
+- As fontes públicas da atualização automática são consultadas apenas para
+  leitura, sem credenciais.
 - Nenhum endpoint administrativo ou de reset de senha é exposto publicamente.
 
 ## Propósito de aprendizado
@@ -286,6 +345,8 @@ O que foi praticado:
   Let's Encrypt.
 - **Operação:** serviço mantido pelo `systemd`, atualização de IP por DDNS,
   backup antes do deploy e segredos apenas em variáveis de ambiente.
+- **Integração e agendamento:** atualização por fontes públicas independentes,
+  com validação cruzada e execução apenas nos dias de sorteio.
 - **Custo:** infraestrutura enxuta e doação Pix voluntária para o break-even.
 
 A escolha de manter a aplicação em uma EC2, em vez de um PaaS, foi deliberada:

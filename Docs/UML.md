@@ -102,6 +102,7 @@ classDiagram
         +ObterPagina(pagina, tamanho)
         +ObterPorNumero(numero)
         +ObterProximo()
+        +ObterAtualizacao()
         +Importar(quantidade)
         +ImportarUpload(arquivo)
     }
@@ -167,16 +168,78 @@ classDiagram
     class ServicoDoacao {
         +MontarBrCode(chave)
     }
+    class ConfiguracaoAtualizacaoAutomatica {
+        +Habilitada
+        +Intervalo
+        +LimiteBackfill
+        +HorariosSorteio
+        +JanelaHoras
+        +FusoHorario
+        +UrlBaseGitHub
+        +UrlBaseResultadoMega
+    }
+    class AgendaAtualizacao {
+        +HojeLocal(agora)
+        +EstouNaJanela(data, agora)
+        +ObterProximaExecucao(data, agora)
+    }
+    class EstadoAtualizacaoAutomatica {
+        +Inicializar(habilitada)
+        +RegistrarExecucao(execucao)
+        +RegistrarProximaExecucao(proxima)
+        +RegistrarSucesso(quando, importados, ultimoConcurso, mensagem)
+        +RegistrarFalha(quando, erro)
+        +Obter()
+    }
+    class ServicoAtualizacaoAutomatica {
+        #ExecuteAsync(stoppingToken)
+        -ExecutarAsync(ct)
+    }
+    class ImportadorConcursosEspelho {
+        +AtualizarAsync(ct)
+        -VerificarConflitoAsync(respostas, maisRecente, ct)
+        -CalcularProximaData(respostas, maisRecente)
+        -GravarAsync(concursos, ct)
+    }
+    class IFonteResultadosMegaSena {
+        <<interface>>
+        +Nome
+        +ObterUltimoAsync(ct)
+        +ObterPorNumeroAsync(numero, ct)
+        +ObterHistoricoAsync(ct)
+    }
+    class FonteGitHubMegaSena {
+        +ObterUltimoAsync(ct)
+        +ObterPorNumeroAsync(numero, ct)
+        +ObterHistoricoAsync(ct)
+    }
+    class FonteResultadoMega {
+        +ObterUltimoAsync(ct)
+        +ObterPorNumeroAsync(numero, ct)
+        +ObterHistoricoAsync(ct)
+    }
     ContextoMegaSena <-- ConcursosController : usa
     ContextoMegaSena <-- ServicoEstatistica : usa
     ContextoMegaSena <-- ServicoImportacaoCaixa : usa
     ContextoMegaSena <-- ServicoAposta : usa
     ContextoMegaSena <-- ServicoGrupo : usa
+    ContextoMegaSena <-- ImportadorConcursosEspelho : usa
     ConcursosController --> ServicoImportacaoCaixa : usa
     ConcursosController --> ServicoImportacaoExcel : usa
+    ConcursosController --> EstadoAtualizacaoAutomatica : lê
     EstatisticasController --> ServicoEstatistica : usa
     ApostasController --> ServicoAposta : usa
     GruposController --> ServicoGrupo : usa
+    ServicoAtualizacaoAutomatica --> ImportadorConcursosEspelho : usa
+    ServicoAtualizacaoAutomatica --> EstadoAtualizacaoAutomatica : atualiza
+    ServicoAtualizacaoAutomatica --> ConfiguracaoAtualizacaoAutomatica : usa
+    ServicoAtualizacaoAutomatica --> AgendaAtualizacao : usa
+    AgendaAtualizacao --> ConfiguracaoAtualizacaoAutomatica : usa
+    ImportadorConcursosEspelho --> IFonteResultadosMegaSena : usa
+    FonteGitHubMegaSena ..|> IFonteResultadosMegaSena : implementa
+    FonteResultadoMega ..|> IFonteResultadosMegaSena : implementa
+    FonteGitHubMegaSena --> ConfiguracaoAtualizacaoAutomatica : usa
+    FonteResultadoMega --> ConfiguracaoAtualizacaoAutomatica : usa
     ServicoAposta --> ConferenciaDezenas : usa
     ServicoGrupo --> ConferenciaDezenas : usa
     DoacaoController --> ServicoDoacao : usa
@@ -194,7 +257,7 @@ classDiagram
         +frequencia, atraso, padroes
     }
     class ConcursosPage {
-        +importar, paginacao
+        +importar (somente local), paginacao
     }
     class FrequenciaPage
     class AtrasoPage
@@ -207,6 +270,7 @@ classDiagram
     class ValidacaoPage
     class ApostasPage {
         +apostas por concurso
+        +expandir/recolher grupos
         +grupos do usuário
     }
     class DoacaoPix

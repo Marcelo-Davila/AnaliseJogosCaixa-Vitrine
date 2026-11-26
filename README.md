@@ -2,8 +2,8 @@
 
 Aplicação web de **análise estatística da Mega Sena**: importa os resultados
 oficiais da Caixa, calcula estatísticas (frequência, atraso, padrões, validação
-por qui-quadrado, simulação e backtest) e permite registrar e conferir apostas
-por usuário autenticado.
+por qui-quadrado, simulação e backtest) e permite registrar, desdobrar e conferir
+apostas por usuário autenticado.
 
 > **Este repositório é a vitrine do projeto.** O código-fonte é privado; aqui
 > ficam públicos apenas a ideia, a arquitetura, o modelo de dados e a estrutura
@@ -25,7 +25,8 @@ Projeto de estudo para **levar uma aplicação full stack à nuvem**: backend,
 frontend, banco, autenticação, deploy e operação. O tema é o pretexto para
 exercitar o ciclo completo — modelagem de dados com migrations, API REST em
 .NET, SPA em React, login OIDC com Keycloak, nginx + HTTPS numa EC2 da AWS,
-serviço no `systemd`, DDNS, backup e segredos em variáveis de ambiente.
+serviço no `systemd`, DDNS, backup, segredos em variáveis de ambiente e
+integração agendada com fontes públicas.
 
 Arquitetura, **padrões de projeto** e decisões estão em
 [`Docs/ARQUITETURA.md`](Docs/ARQUITETURA.md).
@@ -45,8 +46,15 @@ código final.
 
 ## Funcionalidades
 
-- **Importação** dos resultados oficiais, pelos últimos N concursos ou pelo
-  histórico completo enviado em planilha `.xlsx`.
+- **Importação manual** dos resultados oficiais, pelos últimos N concursos ou
+  pelo histórico completo enviado em planilha `.xlsx`. Fica restrita ao ambiente
+  local, onde a API da Caixa responde.
+- **Atualização automática em produção:** como a Caixa bloqueia IPs de
+  datacenter, a EC2 consulta **dois espelhos públicos** (GitHub
+  `free-apiloterias` e `resultadomega.com.br`), cruza as dezenas e importa só o
+  que falta, em transação. A verificação ocorre **somente nos dias de sorteio**,
+  usando a data do próximo concurso informada pela fonte, dentro de uma janela
+  após o sorteio; ao iniciar, uma verificação descobre a data e recupera atrasos.
 - **Frequência** por dezena (01–60), com as mais e menos sorteadas.
 - **Atraso** atual por dezena, média histórica e maior atraso registrado.
 - **Padrões**: pares/ímpares, soma média e dezenas repetidas entre concursos.
@@ -63,8 +71,11 @@ código final.
   com possibilidade de salvar o grupo e consultar suas apostas vinculadas.
 - **Autenticação OIDC** (Keycloak) para as rotas do usuário.
 - **Minhas Apostas**: registrar apostas manualmente ou salvar combinações da
-  simulação ou de um desdobramento, com conferência de acertos contra o histórico
-  e agrupamento por concurso-alvo.
+  simulação ou de um desdobramento, com **concurso-alvo** e conferência de
+  Sena/Quina/Quadra contra o histórico. A lista é agrupada por concurso, com
+  resumo por grupo, dezenas acertadas em destaque e **grupos recolhíveis** (um
+  grupo fica aberto; com mais de um, só o primeiro). As apostas marcadas podem
+  ser exportadas em PDF pelo diálogo de impressão do navegador.
 - **Doação voluntária via Pix** (modelo break-even), com o QR Code montado no
   backend.
 
@@ -76,7 +87,7 @@ código final.
 | Banco    | MySQL 8                                                   |
 | Frontend | React 19 + Vite + TypeScript                              |
 | Auth     | Keycloak (OIDC, Authorization Code + PKCE)                |
-| Dados    | API oficial da Caixa (dados públicos)                     |
+| Dados    | API oficial da Caixa (importação manual local) + espelhos públicos (produção) |
 
 ## Arquitetura
 
@@ -86,9 +97,16 @@ flowchart LR
     G -->|/api| B[Backend<br/>ASP.NET Core .NET 9]
     G -->|/realms, /resources| K[Keycloak]
     B -->|EF Core / Pomelo| D[(MySQL 8)]
-    B -->|HTTP| C[API oficial da Caixa]
+    B -->|HTTPS| E[Espelhos públicos<br/>GitHub / Resultado Mega]
+    L[Importação manual<br/>ambiente local] -.->|HTTP| C[API oficial da Caixa]
     K --> KP[(Postgres do Keycloak)]
 ```
+
+> A API oficial da Caixa bloqueia IPs de datacenter (a EC2 recebe 403). Por isso
+> a importação manual continua local e a produção usa dois espelhos públicos
+> independentes, cruzando as dezenas antes de gravar. A verificação é agendada
+> apenas para os dias de sorteio, com a data do próximo concurso informada pela
+> fonte.
 
 Camadas, padrões de projeto, decisões e fluxos em
 [`Docs/ARQUITETURA.md`](Docs/ARQUITETURA.md).
@@ -183,9 +201,10 @@ usuário e loteria.
 | GET    | `/api/concursos`                            | Lista paginada de concursos                                   |
 | GET    | `/api/concursos/{numero}`                   | Busca concurso pelo número                                    |
 | GET    | `/api/concursos/proximo`                    | Retorna o próximo número de concurso                         |
-| POST   | `/api/concursos/importacao`                 | Importa os últimos N concursos da Caixa                        |
-| POST   | `/api/concursos/importacao-arquivo`         | Importa o histórico a partir de um `.xlsx` no servidor         |
-| POST   | `/api/concursos/importacao-upload`          | Importa o histórico por upload multipart de `.xlsx`            |
+| GET    | `/api/concursos/atualizacao`                | Situação da atualização automática na EC2                    |
+| POST   | `/api/concursos/importacao`                 | Importa os últimos N concursos da Caixa — somente local       |
+| POST   | `/api/concursos/importacao-arquivo`         | Importa o histórico a partir de um `.xlsx` no servidor — somente local |
+| POST   | `/api/concursos/importacao-upload`          | Importa o histórico por upload multipart de `.xlsx` — somente local |
 | GET    | `/api/estatisticas/frequencia`              | Frequência por dezena (01–60)                                 |
 | GET    | `/api/estatisticas/atraso`                  | Atraso atual, média histórica e maior atraso                  |
 | GET    | `/api/estatisticas/padroes`                 | Pares/ímpares, soma média e dezenas repetidas                 |
@@ -206,14 +225,15 @@ usuário e loteria.
 
 As rotas `/api/apostas*` e `/api/grupos*` exigem token OIDC
 (`Authorization: Bearer <token>`) e são escopadas pelo identificador do usuário.
-As rotas de estatísticas e concursos são públicas.
+As rotas de estatísticas e concursos são públicas. As três rotas de importação
+respondem **403** fora do ambiente local.
 
 ## Autenticação
 
 O login é delegado a um **Keycloak** (realm `suite-autenticacao`), com fluxo
 Authorization Code + PKCE. O frontend guarda o token apenas em memória; o
-backend valida o JWT e associa cada aposta ao identificador (`sub`) do usuário.
-O Análise Jogos Caixa **não recebe nem armazena senhas**.
+backend valida o JWT e associa cada aposta e cada grupo ao identificador (`sub`)
+do usuário. O Análise Jogos Caixa **não recebe nem armazena senhas**.
 
 ## Estrutura
 
@@ -236,6 +256,10 @@ Aplicação disponível em: <https://analisejogoscaixa.ddns.net/>.
 
 > **Aviso:** a aplicação pode não estar disponível no momento em que você tentar
 > acessá-la.
+
+A atualização dos concursos em produção é automática, pelos espelhos públicos, e
+acontece somente nos dias de sorteio; o estado pode ser consultado em
+`GET /api/concursos/atualizacao`.
 
 Deploy em uma instância EC2 (Amazon Linux 2023): nginx com HTTPS (Let's Encrypt)
 servindo o frontend estático e fazendo proxy do backend e do Keycloak; banco
